@@ -776,6 +776,42 @@ def download_anexo_interacao(request: HttpRequest, interacao_id: int) -> HttpRes
     return _servir_anexo(request, ticket, interacao.anexo, f"anexo da interação {interacao_id}")
 
 
+@login_required(login_url="/login/")
+@throttle(RATE_DOWNLOAD, method="GET")
+def download_documento_requisicao(request: HttpRequest, pk: int) -> HttpResponse:
+    """Documento de requisição da abertura, com ACL. Substitui o link direto
+    para /media/, que o nginx serviria sem login no fallback local."""
+    ticket = get_object_or_404(Ticket, pk=pk)
+
+    if not _usuario_tem_acesso_ticket(request.user, ticket):
+        messages.error(request, "Você não tem permissão para acessar este arquivo.")
+        return redirect("tickets:meus_tickets")
+
+    if not ticket.documento_requisicao:
+        messages.warning(request, "Este ticket não possui documento de requisição.")
+        return redirect("tickets:detalhe_ticket", pk=ticket.id)
+
+    audit.registrar(request.user, f"baixou documento de requisição (Ticket #{ticket.id})")
+    return _servir_anexo(
+        request, ticket, ticket.documento_requisicao, f"documento de requisição do ticket {pk}"
+    )
+
+
+@login_required(login_url="/login/")
+@throttle(RATE_DOWNLOAD, method="GET")
+def download_anexo_ticket(request: HttpRequest, anexo_id: str) -> HttpResponse:
+    """Anexo de evidência da abertura (TicketAnexo), com ACL."""
+    anexo = get_object_or_404(TicketAnexo.objects.select_related("ticket"), pk=anexo_id)
+    ticket = anexo.ticket
+
+    if not _usuario_tem_acesso_ticket(request.user, ticket):
+        messages.error(request, "Você não tem permissão para acessar este arquivo.")
+        return redirect("tickets:meus_tickets")
+
+    audit.registrar(request.user, f"baixou anexo de abertura #{anexo.id} (Ticket #{ticket.id})")
+    return _servir_anexo(request, ticket, anexo.arquivo, f"anexo de abertura {anexo_id}")
+
+
 @login_required
 @require_POST
 @throttle(RATE_EDITAR)

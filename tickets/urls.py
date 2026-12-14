@@ -49,6 +49,16 @@ urlpatterns = [
         name="download_anexo",
     ),
     path(
+        "ticket/<int:pk>/documento-requisicao/",
+        views.download_documento_requisicao,
+        name="download_documento_requisicao",
+    ),
+    path(
+        "ticket/anexo/<uuid:anexo_id>/",
+        views.download_anexo_ticket,
+        name="download_anexo_ticket",
+    ),
+    path(
         "interacao/anexo-multiplo/<uuid:anexo_id>/",
         views.download_anexo_multiplo,
         name="download_anexo_multiplo",
