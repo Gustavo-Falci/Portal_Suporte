@@ -1,5 +1,7 @@
+import html
 import logging
 import json
+import re
 import requests
 import os
 import mimetypes
@@ -14,6 +16,33 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 
+# Caracteres que o Listener (ou a conversão HTML→texto do Maximo) interpreta.
+# Trocados pelas variantes de largura total: o texto continua legível, mas
+# deixa de abrir entidade (&), tag (< >), separar atributo (;) ou formar
+# `SR#CAMPO` / `#MAXIMO_EMAIL_BEGIN` (#).
+_LISTENER_VALOR = str.maketrans({";": "；", "#": "＃", "&": "＆", "<": "＜", ">": "＞"})
+_LISTENER_TEXTO = str.maketrans({"&": "＆", "<": "＜", ">": "＞"})
+_MARCADOR_LISTENER = re.compile(r"#(\s*MAXIMO_EMAIL)", re.IGNORECASE)
+
+
+def _texto_cliente(valor) -> str:
+    # strip_tags tira as tags; unescape decodifica entidades (&#59; vira ;)
+    # para que a neutralização veja o caractere que o Maximo vai ver.
+    return html.unescape(strip_tags(str(valor or "")))
+
+
+def listener_valor(valor) -> str:
+    """Valor dentro do bloco #MAXIMO_EMAIL_BEGIN..END (uma linha, sem `;`/`#`)."""
+    texto = " ".join(_texto_cliente(valor).split())
+    return texto.translate(_LISTENER_VALOR)
+
+
+def listener_texto(valor) -> str:
+    """Texto livre fora do bloco: preserva `;` e quebras, mas não abre bloco."""
+    texto = _texto_cliente(valor).translate(_LISTENER_TEXTO)
+    return _MARCADOR_LISTENER.sub(r"＃\1", texto)
+
+
 class MaximoEmailService:
 
     @staticmethod
@@ -23,10 +52,10 @@ class MaximoEmailService:
         Gera o corpo técnico exigido pelo Maximo Listener.
         """
 
-        descricao_limpa = strip_tags(ticket.descricao).replace('\n', '<br>')
-        sumario_limpo = strip_tags(ticket.sumario)
-        prioridade = ticket.prioridade
-        asset_num = ticket.ambiente.numero_ativo if ticket.ambiente else ""
+        descricao_limpa = listener_texto(ticket.descricao).replace('\n', '<br>')
+        sumario_limpo = listener_valor(ticket.sumario)
+        prioridade = listener_valor(ticket.prioridade)
+        asset_num = listener_valor(ticket.ambiente.numero_ativo) if ticket.ambiente else ""
 
         corpo = f"Descrição do problema: {descricao_limpa}<br><br>"
         corpo += "#MAXIMO_EMAIL_BEGIN<br>"
@@ -35,15 +64,15 @@ class MaximoEmailService:
         corpo += f"SR#REPORTEDPRIORITY={prioridade}<br>;<br>"
 
         if ticket.area:
-            corpo += f"SR#ITC_AREA={ticket.area.nome_area}<br>;<br>"
+            corpo += f"SR#ITC_AREA={listener_valor(ticket.area.nome_area)}<br>;<br>"
 
         location = getattr(usuario, "location", None)
         if location:
-            corpo += f"SR#LOCATION={location}<br>;<br>"
+            corpo += f"SR#LOCATION={listener_valor(location)}<br>;<br>"
 
         person_id = getattr(usuario, "person_id", None)
         if person_id:
-            corpo += f"SR#AFFECTEDPERSONID={person_id}<br>;<br>"
+            corpo += f"SR#AFFECTEDPERSONID={listener_valor(person_id)}<br>;<br>"
 
         corpo += """
         SR#SITEID=ITCBR<br>;<br>
