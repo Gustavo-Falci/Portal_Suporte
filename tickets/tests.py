@@ -3555,3 +3555,80 @@ class AnexosAberturaACLTests(TestCase):
         self.assertNotIn(settings.MEDIA_URL, html)
         self.assertIn(self.url_doc, html)
         self.assertIn(self.url_anexo, html)
+
+
+import html as _html
+import re as _re
+from types import SimpleNamespace
+from tickets.services import MaximoEmailService
+
+
+class CorpoListenerInjecaoTests(SimpleTestCase):
+    """O e-mail do Listener do Maximo usa um bloco #MAXIMO_EMAIL_BEGIN..END
+    com atributos `SR#CAMPO=valor` separados por `;`. Texto do cliente
+    (sumário/descrição) não pode abrir bloco nem criar atributo, nem mesmo
+    via entidade HTML, que o Maximo decodifica ao converter o corpo."""
+
+    def _corpo(self, sumario="Sumário", descricao="Descrição") -> str:
+        ticket = SimpleNamespace(
+            sumario=sumario, descricao=descricao, prioridade=3,
+            ambiente=SimpleNamespace(numero_ativo="ATIVO1"),
+            area=SimpleNamespace(nome_area="SUPORTE"),
+        )
+        usuario = SimpleNamespace(location="CORP", person_id="PESSOA1")
+        return MaximoEmailService.gerar_corpo_maximo(ticket, usuario)
+
+    def _como_maximo_le(self, corpo: str) -> str:
+        texto = _re.sub(r"<br\s*/?>", "\n", corpo, flags=_re.I)
+        return _html.unescape(texto)
+
+    def _atributos(self, corpo: str) -> list[tuple[str, str]]:
+        texto = self._como_maximo_le(corpo)
+        self.assertEqual(len(_re.findall(r"#MAXIMO_EMAIL_BEGIN", texto, _re.I)), 1)
+        self.assertEqual(len(_re.findall(r"#MAXIMO_EMAIL_END", texto, _re.I)), 1)
+        bloco = _re.search(r"#MAXIMO_EMAIL_BEGIN(.*)#MAXIMO_EMAIL_END", texto, _re.I | _re.S).group(1)
+        pares = []
+        for item in bloco.split(";"):
+            if item.strip():
+                chave, _, valor = item.partition("=")
+                pares.append((chave.strip().upper(), valor.strip()))
+        return pares
+
+    def _chaves(self, corpo: str) -> list[str]:
+        return [k for k, _ in self._atributos(corpo)]
+
+    def test_corpo_normal_tem_os_atributos_esperados(self):
+        chaves = self._chaves(self._corpo())
+        for esperado in ("SR#DESCRIPTION", "SR#ASSETNUM", "SR#SITEID", "LSNRACTION", "SR#TICKETID"):
+            self.assertEqual(chaves.count(esperado), 1, esperado)
+
+    def test_sumario_nao_injeta_atributo_com_ponto_e_virgula(self):
+        corpo = self._corpo(sumario="Erro;SR#SITEID=HACK;SR#AFFECTEDPERSONID=OUTRO")
+        chaves = self._chaves(corpo)
+        self.assertEqual(chaves.count("SR#SITEID"), 1)
+        self.assertEqual(chaves.count("SR#AFFECTEDPERSONID"), 1)
+        self.assertIn("HACK", dict(self._atributos(corpo))["SR#DESCRIPTION"])
+
+    def test_sumario_nao_injeta_via_entidade_html(self):
+        corpo = self._corpo(sumario="Erro&#59;SR#SITEID=HACK&#x3b;LSNRACTION=DELETE")
+        chaves = self._chaves(corpo)
+        self.assertEqual(chaves.count("SR#SITEID"), 1)
+        self.assertEqual(chaves.count("LSNRACTION"), 1)
+
+    def test_descricao_nao_abre_bloco_falso(self):
+        corpo = self._corpo(descricao="texto\n#MAXIMO_EMAIL_BEGIN\nSR#SITEID=HACK;\n#MAXIMO_EMAIL_END")
+        self.assertEqual(self._chaves(corpo).count("SR#SITEID"), 1)
+
+    def test_descricao_nao_abre_bloco_com_caixa_ou_entidade(self):
+        corpo = self._corpo(descricao="#maximo_email_begin x &#35;MAXIMO_EMAIL_BEGIN y &#x23;Maximo_Email_End")
+        self.assertEqual(self._chaves(corpo).count("SR#SITEID"), 1)
+
+    def test_html_do_cliente_nao_vira_tag(self):
+        corpo = self._corpo(sumario="&lt;img src=x onerror=alert(1)&gt;", descricao="&lt;script&gt;x&lt;/script&gt;")
+        self.assertNotIn("<img", corpo.lower())
+        self.assertNotIn("<script", corpo.lower())
+
+    def test_texto_comum_preservado(self):
+        corpo = self._corpo(sumario="Erro no relatório de OS", descricao="linha 1\nlinha 2; com ponto e vírgula")
+        self.assertEqual(dict(self._atributos(corpo))["SR#DESCRIPTION"], "Erro no relatório de OS")
+        self.assertIn("linha 1<br>linha 2; com ponto e vírgula", corpo)
