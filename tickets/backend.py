@@ -1,4 +1,5 @@
 import logging
+from django.conf import settings
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth import get_user_model
 from django.http import HttpRequest
@@ -7,6 +8,34 @@ from typing import Optional, Any
 # Configurar logger
 logger = logging.getLogger(__name__)
 Cliente = get_user_model()
+
+
+def axes_username(request: Optional[HttpRequest], credentials: Optional[dict]) -> str:
+    """Chave de usuário do axes (AXES_USERNAME_CALLABLE).
+
+    O EmailBackend autentica por email__iexact, então 'Joao@x.com' e
+    'JOAO@x.com' são a mesma conta. Sem normalizar, o axes contaria cada
+    variação separadamente e o limite de tentativas seria contornável.
+    """
+    username = (credentials or {}).get("username")
+    if username is None and request is not None:
+        username = getattr(request, "POST", {}).get("username")
+    return (username or "").strip().lower()
+
+
+def axes_client_ip(request: HttpRequest) -> Optional[str]:
+    """IP do cliente para o axes (AXES_CLIENT_IP_CALLABLE).
+
+    Atrás do nginx, REMOTE_ADDR é sempre o do proxy. X-Real-IP só é usado com
+    AXES_CONFIAR_X_REAL_IP=True, e isso só pode ser ligado quando o nginx
+    SOBRESCREVE o header (proxy_set_header X-Real-IP $remote_addr); senão o
+    atacante forjaria o próprio IP e ganharia tentativas ilimitadas.
+    """
+    if getattr(settings, "AXES_CONFIAR_X_REAL_IP", False):
+        real_ip = (request.META.get("HTTP_X_REAL_IP") or "").strip()
+        if real_ip:
+            return real_ip
+    return request.META.get("REMOTE_ADDR")
 
 
 class EmailBackend(ModelBackend):

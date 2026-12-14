@@ -3397,3 +3397,76 @@ class AnexoXlsmTest(SimpleTestCase):
         from .forms import _validar_anexo_comum
         with self.assertRaises(ValidationError):
             _validar_anexo_comum(self._arquivo("virus.xlsm", b"MZ\x90\x00exe"))
+
+
+class LoginBruteForceTests(TestCase):
+    """Lockout do axes não pode ser contornado variando maiúsculas/espaços do
+    e-mail: o EmailBackend busca por email__iexact, então o contador do axes
+    precisa usar a mesma chave normalizada."""
+
+    SENHA = "SenhaCorreta#2026"
+
+    def setUp(self):
+        self.user = Cliente.objects.create_user(
+            email="joao@empresa.com", username="joao", password=self.SENHA,
+        )
+        self.user.precisa_trocar_senha = False
+        self.user.save(update_fields=["precisa_trocar_senha"])
+        self.url = reverse("tickets:login")
+
+    def _login(self, username: str, password: str):
+        return self.client.post(self.url, {"username": username, "password": password})
+
+    def test_variar_caixa_do_email_nao_contorna_lockout(self):
+        variantes = [
+            "Joao@empresa.com", "JOAO@empresa.com", "jOao@empresa.com",
+            "joAo@EMPRESA.com", " joao@empresa.com ",
+        ]
+        for variante in variantes:
+            self._login(variante, "senha-errada")
+
+        resp = self._login("joao@empresa.com", self.SENHA)
+
+        self.assertEqual(resp.status_code, settings.AXES_HTTP_RESPONSE_CODE)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_login_valido_com_caixa_diferente_continua_funcionando(self):
+        resp = self._login("JOAO@Empresa.com", self.SENHA)
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(int(self.client.session["_auth_user_id"]), self.user.pk)
+
+    def test_axes_username_normaliza(self):
+        from tickets.backend import axes_username
+        req = RequestFactory().post("/login/", {"username": "  Fulano@X.COM "})
+        self.assertEqual(axes_username(req, {"username": " A@B.Com "}), "a@b.com")
+        self.assertEqual(axes_username(req, None), "fulano@x.com")
+        self.assertEqual(axes_username(req, {}), "fulano@x.com")
+
+
+class ClientIpAxesTests(SimpleTestCase):
+    """IP do cliente para o axes: X-Real-IP só é confiável quando o nginx
+    sobrescreve o header (flag AXES_CONFIAR_X_REAL_IP). Sem a flag, um header
+    forjado pelo atacante não pode trocar o IP contado."""
+
+    def setUp(self):
+        self.factory = RequestFactory()
+
+    def _req(self, **meta):
+        return self.factory.get("/login/", REMOTE_ADDR="127.0.0.1", **meta)
+
+    @override_settings(AXES_CONFIAR_X_REAL_IP=False)
+    def test_sem_flag_ignora_x_real_ip(self):
+        from tickets.backend import axes_client_ip
+        req = self._req(HTTP_X_REAL_IP="203.0.113.9")
+        self.assertEqual(axes_client_ip(req), "127.0.0.1")
+
+    @override_settings(AXES_CONFIAR_X_REAL_IP=True)
+    def test_com_flag_usa_x_real_ip(self):
+        from tickets.backend import axes_client_ip
+        req = self._req(HTTP_X_REAL_IP=" 203.0.113.9 ")
+        self.assertEqual(axes_client_ip(req), "203.0.113.9")
+
+    @override_settings(AXES_CONFIAR_X_REAL_IP=True)
+    def test_com_flag_sem_header_cai_no_remote_addr(self):
+        from tickets.backend import axes_client_ip
+        self.assertEqual(axes_client_ip(self._req()), "127.0.0.1")
