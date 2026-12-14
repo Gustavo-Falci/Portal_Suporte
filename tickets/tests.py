@@ -3470,3 +3470,88 @@ class ClientIpAxesTests(SimpleTestCase):
     def test_com_flag_sem_header_cai_no_remote_addr(self):
         from tickets.backend import axes_client_ip
         self.assertEqual(axes_client_ip(self._req()), "127.0.0.1")
+
+
+_MEDIA_TMP = tempfile.mkdtemp(prefix="portal_media_acl_")
+
+
+@override_settings(
+    USE_S3=False,
+    MEDIA_ROOT=_MEDIA_TMP,
+    STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    },
+)
+class AnexosAberturaACLTests(TestCase):
+    """Anexos da abertura (documento de requisição e evidências) passam por
+    view com ACL, como os do chat. Link direto para /media/ deixaria o
+    arquivo acessível sem login quando o nginx serve a pasta."""
+
+    def setUp(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        self.dono = Cliente.objects.create_user(
+            email="dono-acl@corp.com", username="dono_acl", password="x", location="CORP",
+        )
+        self.invasor = Cliente.objects.create_user(
+            email="invasor-acl@outra.com", username="invasor_acl", password="x", location="OUTRA",
+        )
+        for u in (self.dono, self.invasor):
+            u.precisa_trocar_senha = False
+            u.save(update_fields=["precisa_trocar_senha"])
+
+        self.ticket = Ticket.objects.create(
+            cliente=self.dono, sumario="Abertura", descricao="desc",
+            documento_requisicao=SimpleUploadedFile("requisicao.docx", b"PK\x03\x04doc"),
+        )
+        self.anexo = TicketAnexo.objects.create(
+            ticket=self.ticket, arquivo=SimpleUploadedFile("evidencia.pdf", b"%PDF-1.4 x"),
+        )
+        self.url_doc = reverse("tickets:download_documento_requisicao", args=[self.ticket.pk])
+        self.url_anexo = reverse("tickets:download_anexo_ticket", args=[self.anexo.pk])
+
+    def _conteudo(self, resp) -> bytes:
+        return b"".join(resp.streaming_content)
+
+    def test_dono_baixa_documento_requisicao(self):
+        self.client.force_login(self.dono)
+        resp = self.client.get(self.url_doc)
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("attachment", resp["Content-Disposition"])
+        self.assertEqual(self._conteudo(resp), b"PK\x03\x04doc")
+
+    def test_dono_baixa_anexo_de_evidencia(self):
+        self.client.force_login(self.dono)
+        resp = self.client.get(self.url_anexo)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._conteudo(resp), b"%PDF-1.4 x")
+
+    def test_outra_empresa_nao_baixa(self):
+        self.client.force_login(self.invasor)
+        for url in (self.url_doc, self.url_anexo):
+            resp = self.client.get(url)
+            self.assertRedirects(resp, reverse("tickets:meus_tickets"))
+
+    def test_anonimo_vai_para_login(self):
+        for url in (self.url_doc, self.url_anexo):
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 302)
+            self.assertIn("/login/", resp["Location"])
+
+    def test_ticket_sem_documento_volta_ao_detalhe(self):
+        sem_doc = Ticket.objects.create(cliente=self.dono, sumario="s", descricao="d")
+        self.client.force_login(self.dono)
+        resp = self.client.get(
+            reverse("tickets:download_documento_requisicao", args=[sem_doc.pk])
+        )
+        self.assertRedirects(resp, reverse("tickets:detalhe_ticket", args=[sem_doc.pk]))
+
+    def test_detalhe_nao_expoe_link_direto_de_media(self):
+        self.client.force_login(self.dono)
+        html = self.client.get(
+            reverse("tickets:detalhe_ticket", args=[self.ticket.pk])
+        ).content.decode()
+        self.assertNotIn(settings.MEDIA_URL, html)
+        self.assertIn(self.url_doc, html)
+        self.assertIn(self.url_anexo, html)
