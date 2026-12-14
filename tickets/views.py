@@ -37,6 +37,7 @@ from typing import Any
 import logging
 import os
 import threading
+import uuid
 
 logger = logging.getLogger(__name__)
 from . import audit
@@ -837,6 +838,13 @@ def editar_interacao(request: HttpRequest, interacao_id: int) -> HttpResponse:
 
     # Remoção de anexos marcados no modo edição (portal + DOCLINKS do Maximo).
     remover_ids = request.POST.getlist("remover_anexos")
+    try:
+        remover_ids = [uuid.UUID(str(i)) for i in remover_ids]
+    except ValueError:
+        return JsonResponse(
+            {"status": "error", "errors": {"global": "Anexo inválido."}},
+            status=400,
+        )
     remover_legado = request.POST.get("remover_legado") == "1"
     anexos_removidos = False
     # (doclink_id, filename) de cada anexo removido -> usado p/ apagar no Maximo.
@@ -899,6 +907,7 @@ def download_anexo_multiplo(request: HttpRequest, anexo_id: str) -> HttpResponse
 
 
 @login_required
+@require_POST
 def marcar_notificacao_lida(request: Any, notificacao_id: int) -> Any:
     """
     Versão Sênior: Processa a leitura de notificações garantindo acesso 
@@ -920,7 +929,10 @@ def marcar_notificacao_lida(request: Any, notificacao_id: int) -> Any:
     if notificacao.ticket:
         return redirect("tickets:detalhe_ticket", pk=notificacao.ticket.pk)
     
-    if hasattr(notificacao, 'link') and notificacao.link:
+    # link é gerado pelo portal (reverse), mas só segue se for interno.
+    if notificacao.link and url_has_allowed_host_and_scheme(
+        notificacao.link, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
         return redirect(notificacao.link)
 
     return redirect("tickets:pagina_inicial")

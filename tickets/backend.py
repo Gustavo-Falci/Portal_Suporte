@@ -5,6 +5,8 @@ from django.contrib.auth import get_user_model
 from django.http import HttpRequest
 from typing import Optional, Any
 
+from .audit import mascarar_email
+
 # Configurar logger
 logger = logging.getLogger(__name__)
 Cliente = get_user_model()
@@ -59,7 +61,10 @@ class EmailBackend(ModelBackend):
         if not username or not password:
             return None
 
-        logger.info(f"Tentativa de login para: {username}")
+        # E-mail mascarado no log: é PII e, quando o usuário erra o campo,
+        # pode ser a própria senha.
+        alvo = mascarar_email(username)
+        logger.info(f"Tentativa de login para: {alvo}")
 
         try:
             
@@ -74,21 +79,21 @@ class EmailBackend(ModelBackend):
             # para que o tempo de resposta seja similar ao de um usuário existente.
             # Isso impede que hackers descubram quais emails existem medindo o tempo.
             Cliente().set_password(password)
-            logger.warning(f"Login falhou: Usuário não encontrado para {username}")
+            logger.warning(f"Login falhou: Usuário não encontrado para {alvo}")
             return None
 
         except Cliente.MultipleObjectsReturned:
 
             # Isso indica sujeira no banco de dados (emails duplicados)
             logger.critical(
-                f"INTEGRIDADE COMPROMETIDA: Múltiplos usuários com email {username}"
+                f"INTEGRIDADE COMPROMETIDA: Múltiplos usuários com email {alvo}"
             )
             return None
 
         # 3. Verifica a senha e se o usuário está ativo (is_active=True)
         if user.check_password(password) and self.user_can_authenticate(user):
-            logger.info(f"Login bem-sucedido para: {username}")
+            logger.info(f"Login bem-sucedido para: {alvo} (user={user.username})")
             return user
 
-        logger.warning(f"Login falhou: Senha incorreta para {username}")
+        logger.warning(f"Login falhou: Senha incorreta para {alvo}")
         return None

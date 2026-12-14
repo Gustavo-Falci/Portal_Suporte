@@ -15,10 +15,12 @@
 {% if notificacoes_list %}
     {% for notif in notificacoes_list %}
     <li>
-        <a class="dropdown-item p-3 border-bottom {% if not notif.lida %}bg-light{% endif %}"
-        href="{% url 'tickets:marcar_notificacao_lida' notif.id %}">
+        {# POST: marcar como lida muda estado (GET seria disparável por <img> de outro site) #}
+        <form method="post" action="{% url 'tickets:marcar_notificacao_lida' notif.id %}" class="mb-0">
+        {% csrf_token %}
+        <button type="submit" class="dropdown-item text-start w-100 p-3 border-bottom {% if not notif.lida %}bg-light{% endif %}">
 
-            <div class="d-flex justify-content-between align-items-center mb-1">
+            <span class="d-flex justify-content-between align-items-center mb-1">
                 <strong class="text-primary font-monospace" style="font-size: 0.85rem;">
                     {% if notif.tipo == 'mensagem' %}
                         <i class="bi bi-chat-left-text-fill me-1"></i>
@@ -30,23 +32,24 @@
                     {{ notif.titulo }}
                 </strong>
                 <small class="text-muted" style="font-size: 0.75rem;">{{ notif.data_criacao|timesince }}</small>
-            </div>
+            </span>
 
-            <p class="mb-1 text-secondary text-truncate" style="font-size: 0.8rem; max-width: 250px;">
+            <span class="d-block mb-1 text-secondary text-truncate" style="font-size: 0.8rem; max-width: 250px;">
                 {{ notif.mensagem }}
-            </p>
+            </span>
 
             {% if notif.ticket %}
-            <div class="mt-1">
+            <span class="d-block mt-1">
                 <span class="badge bg-secondary bg-opacity-10 text-secondary border border-secondary border-opacity-25 rounded-1" style="font-size: 0.75rem; font-weight: normal;">
                     Ticket #{{ notif.ticket.maximo_id|default:notif.ticket.id }}
                 </span>
                 {% if not notif.lida %}
                     <span class="d-inline-block bg-danger rounded-circle ms-1" style="width: 6px; height: 6px;"></span>
                 {% endif %}
-            </div>
+            </span>
             {% endif %}
-        </a>
+        </button>
+        </form>
     </li>
     {% endfor %}
 {% else %}
