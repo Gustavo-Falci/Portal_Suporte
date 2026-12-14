@@ -3727,3 +3727,95 @@ class AdminSuperuser2FATests(TestCase):
         call_command("configurar_2fa_admin", self.admin.email, "--substituir", stdout=StringIO())
         self.assertEqual(TOTPDevice.objects.filter(user=self.admin).count(), 1)
         self.assertNotEqual(TOTPDevice.objects.get(user=self.admin).pk, self.device.pk)
+
+
+from tickets.audit import mascarar_email
+
+
+class NotificacaoLidaPostTests(TestCase):
+    """Marcar como lida muda estado: só POST (GET via <img> de outro site
+    marcaria a notificação sem o usuário ver)."""
+
+    def setUp(self):
+        self.user = Cliente.objects.create_user(
+            email="notif-post@corp.com", username="notif_post", password="x", location="CORP",
+        )
+        self.user.precisa_trocar_senha = False
+        self.user.save(update_fields=["precisa_trocar_senha"])
+        self.ticket = Ticket.objects.create(cliente=self.user, sumario="S", descricao="D")
+        self.notif = Notificacao.objects.create(
+            destinatario=self.user, ticket=self.ticket, mensagem="m",
+        )
+        self.url = reverse("tickets:marcar_notificacao_lida", args=[self.notif.pk])
+        self.client.force_login(self.user)
+
+    def test_get_nao_marca_como_lida(self):
+        resp = self.client.get(self.url)
+        self.assertEqual(resp.status_code, 405)
+        self.notif.refresh_from_db()
+        self.assertFalse(self.notif.lida)
+
+    def test_post_marca_e_redireciona_para_ticket(self):
+        resp = self.client.post(self.url)
+        self.assertRedirects(resp, reverse("tickets:detalhe_ticket", args=[self.ticket.pk]),
+                             fetch_redirect_response=False)
+        self.notif.refresh_from_db()
+        self.assertTrue(self.notif.lida)
+
+    def test_link_externo_nao_vira_open_redirect(self):
+        notif = Notificacao.objects.create(destinatario=self.user, mensagem="m", link="https://evil.example/x")
+        resp = self.client.post(reverse("tickets:marcar_notificacao_lida", args=[notif.pk]))
+        self.assertRedirects(resp, reverse("tickets:pagina_inicial"), fetch_redirect_response=False)
+
+    def test_lista_do_sino_usa_form_post(self):
+        resp = self.client.get(reverse("tickets:notificacoes_badge"))
+        html = resp.json()["html"]
+        self.assertIn(f'action="{self.url}"', html)
+        self.assertIn('method="post"', html)
+        self.assertNotIn(f'href="{self.url}"', html)
+
+
+class RemoverAnexosIdInvalidoTests(TestCase):
+    """remover_anexos com valor que não é UUID devolvia 500 (ValidationError
+    no filter pk__in). Agora é 400 sem alterar a mensagem."""
+
+    def setUp(self):
+        self.user = Cliente.objects.create_user(
+            email="rm-anexo@corp.com", username="rm_anexo", password="x", location="CORP",
+        )
+        self.user.precisa_trocar_senha = False
+        self.user.save(update_fields=["precisa_trocar_senha"])
+        ticket = Ticket.objects.create(cliente=self.user, sumario="S", descricao="D")
+        self.interacao = TicketInteracao.objects.create(ticket=ticket, autor=self.user, mensagem="original")
+        self.client.force_login(self.user)
+
+    def test_id_invalido_devolve_400(self):
+        resp = self.client.post(
+            reverse("tickets:editar_interacao", args=[self.interacao.pk]),
+            {"mensagem": "nova", "remover_anexos": ["nao-e-uuid"]},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.interacao.refresh_from_db()
+        self.assertEqual(self.interacao.mensagem, "original")
+
+
+class MascararEmailLogTests(TestCase):
+    """Log de login não grava o e-mail completo (nem uma senha digitada
+    por engano no campo de e-mail)."""
+
+    def test_mascara(self):
+        self.assertEqual(mascarar_email("gustavo@empresa.com"), "gu***@empresa.com")
+        self.assertEqual(mascarar_email("a@x.com"), "a***@x.com")
+        self.assertEqual(mascarar_email("SenhaDigitadaErrado123"), "Se***")
+        self.assertEqual(mascarar_email(""), "")
+        self.assertEqual(mascarar_email(None), "")
+
+    def test_login_falho_nao_loga_email_completo(self):
+        Cliente.objects.create_user(email="log-pii@corp.com", username="log_pii", password="certa")
+        with self.assertLogs("tickets.backend", level="INFO") as logs:
+            self.client.post(reverse("tickets:login"), {"username": "log-pii@corp.com", "password": "errada"})
+            self.client.post(reverse("tickets:login"), {"username": "naoexiste@corp.com", "password": "x"})
+        saida = "\n".join(logs.output)
+        self.assertNotIn("log-pii@corp.com", saida)
+        self.assertNotIn("naoexiste@corp.com", saida)
+        self.assertIn("lo***@corp.com", saida)
