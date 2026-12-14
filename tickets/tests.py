@@ -3632,3 +3632,98 @@ class CorpoListenerInjecaoTests(SimpleTestCase):
         corpo = self._corpo(sumario="Erro no relatório de OS", descricao="linha 1\nlinha 2; com ponto e vírgula")
         self.assertEqual(dict(self._atributos(corpo))["SR#DESCRIPTION"], "Erro no relatório de OS")
         self.assertIn("linha 1<br>linha 2; com ponto e vírgula", corpo)
+
+
+from django_otp import DEVICE_ID_SESSION_KEY
+from django_otp.oath import totp as _totp
+from django_otp.plugins.otp_totp.models import TOTPDevice
+
+
+# Manifest local pode não ter o CSS do django-otp até rodar collectstatic.
+@override_settings(STORAGES={
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+})
+class AdminSuperuser2FATests(TestCase):
+    """Admin só para superusuário verificado por TOTP. is_staff marca
+    consultor no portal e não pode bastar para entrar no admin."""
+
+    def setUp(self):
+        self.senha = "Senha-forte-123"
+        self.admin = Cliente.objects.create_superuser(
+            email="root-2fa@corp.com", username="root_2fa", password=self.senha,
+        )
+        self.consultor = Cliente.objects.create_user(
+            email="consultor-2fa@corp.com", username="consultor_2fa",
+            password=self.senha, is_staff=True,
+        )
+        for u in (self.admin, self.consultor):
+            u.precisa_trocar_senha = False
+            u.save(update_fields=["precisa_trocar_senha"])
+        self.device = TOTPDevice.objects.create(user=self.admin, name="admin", confirmed=True)
+        self.url_index = reverse("admin:index")
+        self.url_login = reverse("admin:login")
+
+    def _verificar_sessao(self, device: TOTPDevice) -> None:
+        sessao = self.client.session
+        sessao[DEVICE_ID_SESSION_KEY] = device.persistent_id
+        sessao.save()
+
+    def _token(self) -> str:
+        return f"{_totp(self.device.bin_key, step=self.device.step, t0=self.device.t0, digits=self.device.digits):06d}"
+
+    def test_consultor_staff_nao_entra_no_admin(self):
+        self.client.force_login(self.consultor)
+        resp = self.client.get(self.url_index)
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(resp["Location"].startswith(self.url_login))
+
+    def test_superuser_sem_2fa_nao_entra(self):
+        self.client.force_login(self.admin)
+        resp = self.client.get(self.url_index)
+        self.assertEqual(resp.status_code, 302)
+
+    def test_superuser_com_2fa_entra(self):
+        self.client.force_login(self.admin)
+        self._verificar_sessao(self.device)
+        self.assertEqual(self.client.get(self.url_index).status_code, 200)
+
+    def test_login_admin_com_senha_e_token(self):
+        resp = self.client.post(self.url_login, {
+            "username": self.admin.username, "password": self.senha,
+            "otp_device": self.device.persistent_id, "otp_token": self._token(),
+            "next": self.url_index,
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(self.client.get(self.url_index).status_code, 200)
+
+    def test_login_admin_sem_token_nao_entra(self):
+        self.client.post(self.url_login, {"username": self.admin.username, "password": self.senha})
+        self.assertEqual(self.client.get(self.url_index).status_code, 302)
+
+    def test_login_admin_recusa_consultor(self):
+        resp = self.client.post(self.url_login, {
+            "username": self.consultor.username, "password": self.senha,
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_command_cria_dispositivo_e_mostra_qr(self):
+        TOTPDevice.objects.all().delete()
+        out = StringIO()
+        call_command("configurar_2fa_admin", self.admin.email.upper(), stdout=out)
+        device = TOTPDevice.objects.get(user=self.admin)
+        self.assertTrue(device.confirmed)
+        self.assertIn("otpauth://totp/", out.getvalue())
+
+    def test_command_recusa_nao_superuser(self):
+        with self.assertRaises(CommandError):
+            call_command("configurar_2fa_admin", self.consultor.email, stdout=StringIO())
+        self.assertFalse(TOTPDevice.objects.filter(user=self.consultor).exists())
+
+    def test_command_nao_duplica_sem_substituir(self):
+        with self.assertRaises(CommandError):
+            call_command("configurar_2fa_admin", self.admin.email, stdout=StringIO())
+        call_command("configurar_2fa_admin", self.admin.email, "--substituir", stdout=StringIO())
+        self.assertEqual(TOTPDevice.objects.filter(user=self.admin).count(), 1)
+        self.assertNotEqual(TOTPDevice.objects.get(user=self.admin).pk, self.device.pk)
