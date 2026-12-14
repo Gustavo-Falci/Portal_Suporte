@@ -209,11 +209,17 @@ AXES_RESET_ON_SUCCESS = True                 # login OK zera o contador do par
 AXES_USERNAME_FORM_FIELD = "username"        # campo do EmailAuthenticationForm
 AXES_LOCKOUT_TEMPLATE = "tickets/lockout.html"
 AXES_VERBOSE = True
-# Atrás de proxy reverso (SECURE_PROXY_SSL_HEADER já em uso): se o proxy
-# repassa o IP real em X-Forwarded-For, descomente e ajuste a contagem de
-# proxies. Mantido em REMOTE_ADDR por padrão p/ evitar spoof de XFF.
-# AXES_IPWARE_PROXY_COUNT = 1
-# AXES_IPWARE_META_PRECEDENCE_ORDER = ("HTTP_X_FORWARDED_FOR", "REMOTE_ADDR")
+# Normaliza o e-mail (strip + lower) antes de contar tentativas: o login é
+# case-insensitive, então sem isso variar maiúsculas contornava o lockout.
+AXES_USERNAME_CALLABLE = "tickets.backend.axes_username"
+# IP do cliente. django-ipware NÃO está instalado, então as opções
+# AXES_IPWARE_* não teriam efeito: o IP vem deste callable.
+AXES_CLIENT_IP_CALLABLE = "tickets.backend.axes_client_ip"
+# Atrás do nginx o REMOTE_ADDR é sempre o do proxy (lockout vira só por
+# usuário). Ligar SOMENTE se o nginx tiver
+#   proxy_set_header X-Real-IP $remote_addr;
+# (sobrescreve o header do cliente). Ligado sem isso = IP forjável.
+AXES_CONFIAR_X_REAL_IP = os.getenv("AXES_CONFIAR_X_REAL_IP", "False") == "True"
 
 
 
