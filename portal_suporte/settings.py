@@ -42,7 +42,9 @@ ALLOWED_HOSTS = [
 # APLICAÇÕES E MIDDLEWARE
 
 INSTALLED_APPS = [
-    "django.contrib.admin",
+    # Admin com PortalAdminSite: só superusuário + 2FA TOTP (tickets/admin_site.py).
+    # Cadastro do 2FA: python manage.py configurar_2fa_admin <email>
+    "portal_suporte.admin_config.PortalAdminConfig",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
@@ -51,6 +53,8 @@ INSTALLED_APPS = [
     "tickets.apps.TicketsConfig",
     'storages',
     'axes',  # Rate-limit / lockout de login (brute-force)
+    "django_otp",
+    "django_otp.plugins.otp_totp",
 ]
 
 MIDDLEWARE = [
@@ -61,6 +65,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django_otp.middleware.OTPMiddleware",  # request.user.is_verified() (2FA do admin)
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "tickets.middleware.RequestLogMiddleware",
