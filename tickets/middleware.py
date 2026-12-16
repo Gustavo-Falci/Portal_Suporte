@@ -7,6 +7,7 @@ from django.http import HttpRequest, HttpResponse
 from django_ratelimit import ALL
 from django_ratelimit.core import is_ratelimited
 
+from .backend import axes_client_ip
 from .throttle import RATE_GLOBAL, resposta_429
 
 logger = logging.getLogger("portal.http")
@@ -23,9 +24,11 @@ PERMISSIONS_POLICY = (
 
 
 class RequestLogMiddleware:
-    """Loga 1 linha por requisição: método, caminho, usuário, status, duração.
+    """Loga 1 linha por requisição: método, caminho, usuário, IP, status, duração.
 
     Grava apenas metadados — nunca corpo, form data, senha ou token.
+    O IP vem do mesmo helper do axes: atrás do nginx só é o do cliente com
+    AXES_CONFIAR_X_REAL_IP=True; sem a flag, sai o do proxy (127.0.0.1).
     """
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
@@ -43,8 +46,9 @@ class RequestLogMiddleware:
         response.setdefault("Permissions-Policy", PERMISSIONS_POLICY)
 
         usuario = getattr(getattr(request, "user", None), "username", None) or "anon"
+        ip = axes_client_ip(request) or "-"
         logger.info(
-            f"{request.method} {request.path} user={usuario} "
+            f"{request.method} {request.path} user={usuario} ip={ip} "
             f"{response.status_code} {duracao_ms}ms"
         )
         return response
