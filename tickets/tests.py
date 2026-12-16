@@ -54,6 +54,23 @@ class RequestLogMiddlewareTest(SimpleTestCase):
         self.assertIn("anon", linha)
         self.assertIn("200", linha)
 
+    def _linha_com_x_real_ip(self):
+        request = self.factory.get(
+            "/env.js", REMOTE_ADDR="127.0.0.1", HTTP_X_REAL_IP="203.0.113.9"
+        )
+        request.user = AnonymousUser()
+        with self.assertLogs("portal.http", level="INFO") as cm:
+            self._run(request)
+        return cm.output[0]
+
+    @override_settings(AXES_CONFIAR_X_REAL_IP=True)
+    def test_loga_ip_do_cliente(self):
+        self.assertIn("user=anon ip=203.0.113.9 200", self._linha_com_x_real_ip())
+
+    @override_settings(AXES_CONFIAR_X_REAL_IP=False)
+    def test_sem_flag_nao_loga_ip_forjavel(self):
+        self.assertIn("user=anon ip=127.0.0.1 200", self._linha_com_x_real_ip())
+
     def test_ignora_estaticos(self):
         request = self.factory.get("/static/css/app.css")
         request.user = AnonymousUser()
